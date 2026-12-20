@@ -83,7 +83,7 @@ def make_fake_cma(tmp_path: Path) -> Path:
     lanes = cma / "scripts" / "lanes.py"
     lanes.write_text(FAKE_LANES, encoding="utf-8")
     lanes.chmod(0o755)
-    # A standalone fixture must not discover the containing GitVault project.
+    # A standalone fixture must not discover the containing Git project.
     (cma / "pyproject.toml").write_text(
         '[project]\nname = "cma-lane-fixture"\nversion = "0.0.0"\n'
         f'requires-python = "=={sys.version_info.major}.{sys.version_info.minor}.*"\n'
