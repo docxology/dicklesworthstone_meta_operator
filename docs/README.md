@@ -7,6 +7,8 @@ historical snapshots.
 
 ![Architecture of the corpus registry, clone verification, inventory, and reporting stages](assets/architecture-overview.svg)
 
+[Architecture artwork guide](assets/README.md)
+
 ## Use the saved snapshot
 
 From the standalone checkout, install the locked dependencies with
