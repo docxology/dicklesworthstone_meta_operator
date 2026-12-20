@@ -16,7 +16,7 @@ either consumer.
 ## Source acceptance
 
 Use the existing bound runtime, an external writable temporary directory, and
-the repository lease described in GitVault's `docs/LOCKING.md`:
+an isolated Git worktree after confirming ownership:
 
 ```sh
 TMPDIR=/tmp bash scripts/gate.sh
