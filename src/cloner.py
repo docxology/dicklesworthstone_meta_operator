@@ -28,6 +28,12 @@ MISMATCH_ERROR = "destination exists and is not a git repository"
 _STDERR_TAIL_CHARS = 400
 
 
+def is_git_checkout(dest: Path) -> bool:
+    """True when ``dest/.git`` is a directory or a gitlink file (worktree)."""
+    marker = dest / ".git"
+    return marker.is_dir() or marker.is_file()
+
+
 def plan_clones(entries: list[tuple[str, str]], repos_dir: Path) -> list[ClonePlanEntry]:
     """Compute what needs cloning. Pure: inspects the filesystem, changes nothing.
 
@@ -40,7 +46,7 @@ def plan_clones(entries: list[tuple[str, str]], repos_dir: Path) -> list[ClonePl
         dest = repos_dir / name
         if not dest.exists():
             needed, reason = True, "missing"
-        elif (dest / ".git").is_dir() or (dest / ".git").is_file():
+        elif is_git_checkout(dest):
             needed, reason = False, "exists_ok"
         else:
             needed, reason = True, "exists_mismatch"

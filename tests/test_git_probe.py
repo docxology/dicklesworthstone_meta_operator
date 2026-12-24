@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 from src import git_probe
-from src.git_probe import run_git
+from src.git_probe import _remove_lock, run_git, sweep_orig_head_locks
 from src.inventory import build_inventory
 
 
@@ -84,3 +86,37 @@ def test_probe_ignores_borrowed_environment(tmp_path: Path, monkeypatch) -> None
 
     assert Path(result.stdout.strip()) == target / ".git"
     assert not (other / "unrelated-index").exists()
+
+
+def _make_lock(repos_dir: Path, name: str, age_s: float) -> Path:
+    lock = repos_dir / name / ".git" / "ORIG_HEAD.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("", encoding="utf-8")
+    stamp = time.time() - age_s
+    os.utime(lock, (stamp, stamp))
+    return lock
+
+
+def test_sweep_removes_only_stale_locks(tmp_path: Path) -> None:
+    stale = _make_lock(tmp_path, "stale", age_s=3600)
+    fresh = _make_lock(tmp_path, "fresh", age_s=5)
+
+    removed, kept = sweep_orig_head_locks(tmp_path, min_age_s=600)
+
+    assert removed == [stale]
+    assert kept == [fresh]
+    assert not stale.exists()
+    assert fresh.exists()
+
+
+def test_sweep_ignores_vanished_and_non_directory_git(tmp_path: Path) -> None:
+    lock = _make_lock(tmp_path, "gone", age_s=3600)
+    lock.unlink()
+    linked = tmp_path / "worktree"
+    linked.mkdir()
+    (linked / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+
+    removed, kept = sweep_orig_head_locks(tmp_path, min_age_s=600)
+
+    assert removed == [] and kept == []
+    assert _remove_lock(lock) is False

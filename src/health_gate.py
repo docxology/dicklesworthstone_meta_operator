@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from src import jsonio, project_paths
+from src.cloner import is_git_checkout
 
 from src.models import GateCheck, GateReport, UPSTREAM_OK_STATES, from_dict, to_dict
 from src.figures import FIGURE_FILENAMES
@@ -87,13 +88,13 @@ def _check_registry(ddir: Path, expected_count: int | None) -> GateCheck:
 
 
 def _check_clones(project_root: Path, ddir: Path) -> GateCheck:
-    """clones_complete: every registry name has a repos/<name>/.git directory."""
+    """clones_complete: every registry name has a git checkout under repos/."""
     cid = "clones_complete"
     names = _registry_names(ddir)
     if names is None:
         return GateCheck(cid, False, f"registry unreadable — {_REGISTRY_FIX}")
     rdir = project_paths.repos_dir(project_root)
-    missing = sorted(n for n in names if not (rdir / n / ".git").is_dir())
+    missing = sorted(n for n in names if not is_git_checkout(rdir / n))
     if missing:
         shown = ", ".join(missing[:10])
         extra = f" (+{len(missing) - 10} more)" if len(missing) > 10 else ""

@@ -391,3 +391,52 @@ def test_profile_to_dict_shape(tmp_path: Path) -> None:
     assert set(entry) == expected_keys
     # JSON-serializable as-is.
     json.dumps(entry)
+
+
+def test_symlinks_are_never_traversed_or_counted(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    _write(outside / "leak.py", "x = 1\n" * 10)
+    outside_file = tmp_path / "outside.py"
+    _write(outside_file, "leaked = True\n" * 7)
+    repo = tmp_path / "repo"
+    _write(repo / "local.py", "y = 2\n")
+    (repo / "linked").symlink_to(outside, target_is_directory=True)
+    (repo / "leak.py").symlink_to(outside_file)
+    (repo / "self").symlink_to(repo, target_is_directory=True)
+
+    profile = profile_repo(repo, "repo")
+
+    assert profile.languages == {".py": 1}
+    assert profile.total_loc == 1
+    assert profile.file_count == 1
+
+
+def test_symlinked_readme_and_manifest_are_ignored(tmp_path: Path) -> None:
+    outside_readme = tmp_path / "outside_readme.md"
+    _write(outside_readme, "# Outside Title\n\n" + "z" * 60 + "\n")
+    outside_manifest = tmp_path / "outside_pyproject.toml"
+    _write(outside_manifest, "[project]\nname = \"outside\"\n")
+    repo = tmp_path / "repo"
+    _write(repo / "local.py", "y = 2\n")
+    (repo / "README.md").symlink_to(outside_readme)
+    (repo / "pyproject.toml").symlink_to(outside_manifest)
+
+    profile = profile_repo(repo, "repo")
+
+    assert profile.readme_title == ""
+    assert profile.readme_summary == ""
+    assert profile.manifests == {}
+    assert profile.auto_cmds == {}
+
+
+def test_symlinked_repo_directory_counts_as_missing(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    _write(outside / "leak.py", "x = 1\n" * 10)
+    repos_dir = tmp_path / "repos"
+    repos_dir.mkdir()
+    (repos_dir / "linked").symlink_to(outside, target_is_directory=True)
+
+    inventory = build_inventory(["linked"], repos_dir, generated_at="2026-09-02T00:00:00Z")
+
+    assert inventory["repos"] == []
+    assert inventory["missing"] == ["linked"]
