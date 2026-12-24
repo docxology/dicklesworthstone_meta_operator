@@ -204,6 +204,20 @@ def test_missing_clone_fails_only_clones_complete(tmp_path: Path) -> None:
     assert "beta" in detail and "20_clone_corpus.py" in detail
 
 
+def test_linked_worktree_passes_clones_complete(tmp_path: Path) -> None:
+    build_tree(tmp_path, tmp_path / "scratch")
+    repos_root = project_paths.repos_dir(tmp_path)
+    shutil.rmtree(repos_root / "beta")
+    bare = tmp_path / "scratch" / "beta.git"
+    _git(
+        ["-C", str(bare), "worktree", "add", "--detach", str(repos_root / "beta"), "main"],
+        cwd=tmp_path,
+    )
+    assert (repos_root / "beta" / ".git").is_file()
+    report = run_gate(tmp_path)
+    assert report.passed, _by_id(report)["clones_complete"].detail
+
+
 def test_offending_upstream_fails_only_upstream_check(tmp_path: Path) -> None:
     build_tree(tmp_path, tmp_path / "scratch")
     ddir = project_paths.data_dir(tmp_path)

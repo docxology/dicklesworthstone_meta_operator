@@ -110,6 +110,7 @@ def main() -> int:
         exclude=tuple(args.exclude or ()),
         limit=args.limit,
         sort=args.sort,
+        forks=False if args.no_forks else None,
     )
     names = filter_repos(merged, selector)
     overrides: dict[str, str] = {}

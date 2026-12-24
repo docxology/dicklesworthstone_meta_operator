@@ -175,13 +175,36 @@ _UNKNOWN_LANGUAGE: str = "Other"
 # ---------------------------------------------------------------------------
 
 
+def _is_real_file(path: Path) -> bool:
+    """True for a regular file that is not itself a symlink."""
+    return path.is_file() and not path.is_symlink()
+
+
+def _is_real_dir(path: Path) -> bool:
+    """True for a directory that is not itself a symlink."""
+    return path.is_dir() and not path.is_symlink()
+
+
+def _is_real_entry(path: Path) -> bool:
+    """True when ``path`` exists and is not a symlink."""
+    return not path.is_symlink() and path.exists()
+
+
 def _iter_repo_files(repo_path: Path) -> list[Path]:
-    """All regular files under ``repo_path``, pruning SKIP_DIRS, sorted."""
+    """All regular files under ``repo_path``, pruning SKIP_DIRS, sorted.
+
+    Symlinks are never followed: a cloned repo is untrusted input, so a
+    directory symlink must not let the walk escape the checkout.
+    """
+    if repo_path.is_symlink():
+        return []
     found: list[Path] = []
     stack: list[Path] = [repo_path]
     while stack:
         current = stack.pop()
         for child in sorted(current.iterdir(), key=lambda p: p.name):
+            if child.is_symlink():
+                continue
             if child.is_dir():
                 if child.name not in SKIP_DIRS:
                     stack.append(child)
@@ -238,9 +261,13 @@ def _primary_language(languages: dict[str, int]) -> str:
 
 def _find_readme(repo_path: Path) -> Path | None:
     """Case-insensitive match of README_CANDIDATES in the repo root."""
-    if not repo_path.is_dir():
+    if not _is_real_dir(repo_path):
         return None
-    lowered = {child.name.lower(): child for child in repo_path.iterdir() if child.is_file()}
+    lowered = {
+        child.name.lower(): child
+        for child in repo_path.iterdir()
+        if _is_real_file(child)
+    }
     for candidate in README_CANDIDATES:
         match = lowered.get(candidate.lower())
         if match is not None:
@@ -289,7 +316,7 @@ def _detect_manifests(repo_path: Path) -> dict[str, str]:
     """Existing manifest candidates: candidate name -> repo-relative path."""
     manifests: dict[str, str] = {}
     for candidate in MANIFEST_CANDIDATES:
-        if (repo_path / candidate).exists():
+        if _is_real_entry(repo_path / candidate):
             manifests[candidate] = candidate
     return manifests
 
@@ -300,12 +327,12 @@ def _detect_entry_points(repo_path: Path) -> list[str]:
     for candidate in ENTRY_POINT_CANDIDATES:
         if candidate == "cmd":
             cmd_dir = repo_path / "cmd"
-            if cmd_dir.is_dir():
+            if _is_real_dir(cmd_dir):
                 for child in sorted(cmd_dir.iterdir(), key=lambda p: p.name):
-                    if (child / "main.go").is_file():
+                    if _is_real_file(child / "main.go"):
                         found.append(f"cmd/{child.name}/main.go")
             continue
-        if (repo_path / candidate).is_file():
+        if _is_real_file(repo_path / candidate):
             found.append(candidate)
     return sorted(found)[:ENTRY_POINT_CAP]
 
@@ -384,7 +411,7 @@ _PRECEDENCE: tuple[tuple[str, object], ...] = (
 def _auto_cmds(repo_path: Path) -> dict[str, str]:
     """First manifest in precedence order that exists yields the commands."""
     for filename, builder in _PRECEDENCE:
-        if (repo_path / filename).exists():
+        if _is_real_file(repo_path / filename):
             cmds = {k: v for k, v in builder(repo_path).items() if k in AUTO_COMMAND_KEYS and v}
             if cmds:
                 return cmds
@@ -454,7 +481,7 @@ def build_inventory(
     missing: list[str] = []
     for name in sorted(set(names)):
         repo_path = repos_dir / name
-        if repo_path.is_dir():
+        if _is_real_dir(repo_path):
             repos.append(to_dict(profile_repo(repo_path, name)))
         else:
             missing.append(name)
