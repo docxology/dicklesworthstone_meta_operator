@@ -7,7 +7,7 @@ file bytes.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -241,3 +241,52 @@ def test_build_all_figures_joins_registry_size_kb_into_scatter(
     written = build_all_figures(_registry(), upstream, inventory, tmp_path)
     scatter = next(p for p in written if p.name == "fig_loc_size.png")
     _is_real_png(scatter)
+
+
+def test_build_all_figures_anchors_staleness_to_inventory_generated_at(
+    tmp_path: Path,
+) -> None:
+    """Default replay uses the recorded inventory timestamp, not wall clock."""
+    inventory = {"generated_at": "2026-08-02T00:00:00Z", "repos": _inventory()}
+    upstream = {
+        "generated_at": "2026-08-02T00:00:00Z",
+        "checked": 4,
+        "ok": 2,
+        "repos": _statuses(),
+    }
+    default_run = build_all_figures(_registry(), upstream, inventory, tmp_path / "d")
+    anchored_run = build_all_figures(
+        _registry(),
+        upstream,
+        inventory,
+        tmp_path / "a",
+        now=datetime(2026, 8, 2, tzinfo=timezone.utc),
+    )
+    default_stale = next(p for p in default_run if p.name == "fig_staleness.png")
+    anchored_stale = next(p for p in anchored_run if p.name == "fig_staleness.png")
+    assert default_stale.read_bytes() == anchored_stale.read_bytes()
+
+    later = build_all_figures(
+        _registry(),
+        upstream,
+        inventory,
+        tmp_path / "l",
+        now=datetime(2026, 8, 2, tzinfo=timezone.utc) + timedelta(days=7),
+    )
+    later_stale = next(p for p in later if p.name == "fig_staleness.png")
+    assert later_stale.read_bytes() != default_stale.read_bytes()
+
+
+def test_staleness_figure_rejects_naive_now(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="timezone"):
+        build_staleness_figure(
+            _inventory(), tmp_path / "naive.png", now=datetime(2026, 1, 1)
+        )
+    with pytest.raises(ValueError, match="timezone"):
+        build_all_figures(
+            _registry(),
+            {"repos": _statuses()},
+            {"repos": _inventory()},
+            tmp_path / "figs",
+            now=datetime(2026, 1, 1),
+        )

@@ -225,14 +225,18 @@ def _count_lines(path: Path) -> int:
 
 
 def _count_sources(repo_path: Path) -> tuple[dict[str, int], int, int]:
-    """Extension -> line count, total LOC, and counted file count."""
+    """Extension -> line count, total LOC, and counted file count.
+
+    Only regular files with a recognized source extension (``SOURCE_EXTENSIONS``)
+    are counted; binary assets and unknown extensions are excluded so they
+    cannot distort LOC totals or primary-language attribution.
+    """
     languages: dict[str, int] = {}
     total_loc = 0
     file_count = 0
     for path in _iter_repo_files(repo_path):
         suffix = path.suffix.lower()
-        if not suffix:
-            # No extension: not a keyed source file; excluded from counting.
+        if suffix not in SOURCE_EXTENSIONS:
             continue
         lines = _count_lines(path)
         languages[suffix] = languages.get(suffix, 0) + lines

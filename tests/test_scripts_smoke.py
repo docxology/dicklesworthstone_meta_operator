@@ -36,6 +36,113 @@ def test_preflight_offline_succeeds():
     assert "preflight OK" in proc.stdout
 
 
+def _preflight_fixture(tmp_path: Path, config_text: str) -> Path:
+    project = tmp_path / "project"
+    project.mkdir()
+    for directory in ("src", "scripts"):
+        shutil.copytree(
+            PROJECT_ROOT / directory,
+            project / directory,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+    (project / "data").mkdir()
+    (project / "data" / "operator_config.yaml").write_text(config_text, encoding="utf-8")
+    return project
+
+
+def test_preflight_probes_configured_repos_dir(tmp_path: Path):
+    project = _preflight_fixture(tmp_path, "repos_dir: alt_fleet\n")
+    proc = subprocess.run(
+        [sys.executable, str(project / "scripts" / "00_preflight.py"), "--offline"],
+        capture_output=True,
+        text=True,
+        cwd=str(project),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (project / "alt_fleet").is_dir()
+    assert not (project / "repos").exists()
+    assert "alt_fleet/" in proc.stdout
+
+
+def test_preflight_invalid_config_fails(tmp_path: Path):
+    project = _preflight_fixture(tmp_path, "repos_dir: /absolute/path\n")
+    proc = subprocess.run(
+        [sys.executable, str(project / "scripts" / "00_preflight.py"), "--offline"],
+        capture_output=True,
+        text=True,
+        cwd=str(project),
+    )
+    assert proc.returncode == 1
+    assert "invalid operator config" in proc.stderr
+    assert not (project / "repos").exists()
+
+
+def test_generate_figures_as_of_is_byte_deterministic(tmp_path: Path):
+    project = tmp_path / "project"
+    project.mkdir()
+    for directory in ("src", "scripts"):
+        shutil.copytree(
+            PROJECT_ROOT / directory,
+            project / directory,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+    data = project / "output" / "data"
+    data.mkdir(parents=True)
+    for name in ("repo_registry.json", "upstream_status.json", "inventory.json"):
+        shutil.copy2(PROJECT_ROOT / "output" / "data" / name, data / name)
+    outputs = []
+    for label in ("one", "two"):
+        out = project / "figures" / label
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(project / "scripts" / "65_generate_figures.py"),
+                "--out-dir",
+                str(out),
+                "--as-of",
+                "2026-09-04T00:00:00+00:00",
+            ],
+            capture_output=True,
+            text=True,
+            cwd=str(project),
+        )
+        assert proc.returncode == 0, proc.stderr
+        outputs.append(out)
+    first = (outputs[0] / "fig_staleness.png").read_bytes()
+    second = (outputs[1] / "fig_staleness.png").read_bytes()
+    assert first == second
+
+
+def test_generate_figures_naive_as_of_fails(tmp_path: Path):
+    project = tmp_path / "project"
+    project.mkdir()
+    for directory in ("src", "scripts"):
+        shutil.copytree(
+            PROJECT_ROOT / directory,
+            project / directory,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+    data = project / "output" / "data"
+    data.mkdir(parents=True)
+    for name in ("repo_registry.json", "upstream_status.json", "inventory.json"):
+        shutil.copy2(PROJECT_ROOT / "output" / "data" / name, data / name)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(project / "scripts" / "65_generate_figures.py"),
+            "--out-dir",
+            str(project / "figures"),
+            "--as-of",
+            "2026-09-04T00:00:00",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(project),
+    )
+    assert proc.returncode == 1
+    assert "timezone" in proc.stderr
+
+
 def test_orchestrate_help_exit_zero():
     proc = subprocess.run(
         [sys.executable, str(PROJECT_ROOT / "scripts" / "50_orchestrate.py"), "--help"],

@@ -120,6 +120,10 @@ def test_parse_deps_report_variants() -> None:
     assert parse_deps_report("") is None
     assert parse_deps_report("not json at all") is None
     assert parse_deps_report('{"summary": {}}') is None  # missing central_files
+    assert parse_deps_report('{"central_files": ["src/a.py"]}') is None
+    assert parse_deps_report('{"central_files": [{"no_path": "x"}]}') is None
+    assert parse_deps_report('{"central_files": [{"path": 3}]}') is None
+    assert parse_deps_report('{"central_files": []}') == {"central_files": []}
 
 
 def test_read_issues_file_variants(tmp_path: Path) -> None:
@@ -352,6 +356,70 @@ def test_build_cma_rows_timed_out_combined_row(tmp_path: Path) -> None:
     assert rows["alpha"]["lanes"] == {"issues": "failed", "deps": "failed"}
     assert rows["alpha"]["status"] == "failed"
     assert rows["alpha"]["issues_count"] is None
+
+
+def test_build_cma_rows_issues_lane_survives_deps_failure(tmp_path: Path) -> None:
+    """The combined exit code is the first failing lane; a valid issues
+    artifact must still be reported as ok when deps fails."""
+    (tmp_path / "alpha_issues.json").write_text(
+        json.dumps({"issues": [{"id": "i1"}, {"id": "i2"}]}),
+        encoding="utf-8",
+    )
+    results = [_rr("alpha", exit_code=2, stdout_tail="deps exploded")]
+    rows = build_cma_rows(results, tmp_path)
+    assert rows["alpha"]["lanes"] == {"issues": "ok", "deps": "failed"}
+    assert rows["alpha"]["issues_count"] == 2
+    assert rows["alpha"]["central_file"] is None
+    assert rows["alpha"]["status"] == "failed"
+
+
+def test_build_cma_rows_malformed_deps_degrades_without_raising(tmp_path: Path) -> None:
+    (tmp_path / "alpha_issues.json").write_text(
+        json.dumps({"issues": [{"id": "i1"}]}),
+        encoding="utf-8",
+    )
+    malformed = json.dumps({"summary": {}, "central_files": ["src/a.py"]})
+    rows = build_cma_rows([_rr("alpha", exit_code=0, stdout_tail=malformed)], tmp_path)
+    assert rows["alpha"]["lanes"] == {"issues": "ok", "deps": "failed"}
+    assert rows["alpha"]["central_file"] is None
+    assert rows["alpha"]["coupling"] is None
+    assert rows["alpha"]["status"] == "failed"
+
+
+def test_run_cma_analyze_malformed_deps_still_writes_artifact(tmp_path: Path) -> None:
+    make_fake_cma(tmp_path)
+    repos = tmp_path / "repos"
+    make_repo(repos, "alpha")
+    out_dir = tmp_path / "output" / "data" / "cma" / "malformed"
+
+    def runner(name: str, cmd: str, repo_path: Path) -> RunResult:
+        (out_dir / f"{name}_issues.json").write_text(
+            json.dumps({"issues": [{"id": "i1"}]}), encoding="utf-8"
+        )
+        return RunResult(
+            name=name,
+            command=cmd,
+            exit_code=0,
+            timed_out=False,
+            skipped=False,
+            skip_reason="",
+            seconds=0.1,
+            stdout_tail=json.dumps({"central_files": ["not-an-object"]}),
+            stderr_tail="",
+        )
+
+    _run_id, artifact = run_cma_analyze(
+        ["alpha"],
+        project_root=tmp_path,
+        config=OperatorConfig(cma_dir="fake_cma", run_workers=1),
+        selector_desc="test",
+        run_id="malformed",
+        runner=runner,
+    )
+    assert artifact["cma"]["alpha"]["lanes"] == {"issues": "ok", "deps": "failed"}
+    assert artifact["cma"]["alpha"]["central_file"] is None
+    assert artifact["cma"]["alpha"]["status"] == "failed"
+    assert (tmp_path / "output" / "data" / "runs" / "malformed" / "results.json").exists()
 
 
 # ---------------------------------------------------------------------------

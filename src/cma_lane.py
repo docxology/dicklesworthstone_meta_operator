@@ -106,11 +106,23 @@ def lane_argv(
     return argv
 
 
+def _valid_central_files(entries: Any) -> bool:
+    """True when ``entries`` is a list of objects each carrying a string path."""
+    return isinstance(entries, list) and all(
+        isinstance(entry, dict)
+        and isinstance(entry.get("path"), str)
+        and bool(entry["path"].strip())
+        for entry in entries
+    )
+
+
 def parse_deps_report(stdout: str) -> dict | None:
     """Parse the ``deps`` lane stdout JSON into its dict, else ``None``.
 
     Tolerates noise lines around the JSON object (uv warnings, progress) by
-    scanning from the first ``{`` to the last ``}``.
+    scanning from the first ``{`` to the last ``}``. Requires ``central_files``
+    to be a list of objects with string ``path`` values; a malformed report
+    degrades to ``None`` (failed deps lane) rather than crashing the run.
     """
     text = (stdout or "").strip()
     if not text:
@@ -124,7 +136,7 @@ def parse_deps_report(stdout: str) -> dict | None:
             raw = json.loads(candidate)
         except (json.JSONDecodeError, ValueError):
             continue
-        if isinstance(raw, dict) and isinstance(raw.get("central_files"), list):
+        if isinstance(raw, dict) and _valid_central_files(raw.get("central_files")):
             return raw
     return None
 
@@ -152,7 +164,10 @@ def build_cma_rows(results: list[RunResult], out_dir: Path) -> dict[str, dict]:
         if r.skipped:
             continue
         issues = None
-        if r.exit_code == 0 and not r.timed_out:
+        if not r.timed_out:
+            # The issues lane is observable from its own artifact; the
+            # combined row's exit code reflects the first failing lane and
+            # must not mask a successfully written issues report.
             issues = read_issues_file(Path(out_dir) / f"{r.name}_issues.json")
         deps = None
         if not r.timed_out:
@@ -161,10 +176,15 @@ def build_cma_rows(results: list[RunResult], out_dir: Path) -> dict[str, dict]:
             "issues": LANE_OK if issues is not None else LANE_FAILED,
             "deps": LANE_OK if deps is not None else LANE_FAILED,
         }
-        central = (deps.get("central_files") or [None])[0] if deps else None
+        central = None
+        if deps:
+            entries = deps.get("central_files")
+            if isinstance(entries, list) and entries and isinstance(entries[0], dict):
+                central = entries[0]
+        central_path = central.get("path") if central else None
         rows[r.name] = {
             "issues_count": len(issues) if issues is not None else None,
-            "central_file": str(central.get("path")) if central else None,
+            "central_file": central_path if isinstance(central_path, str) else None,
             "coupling": central.get("coupling") if central else None,
             "lanes": lanes,
             "status": (

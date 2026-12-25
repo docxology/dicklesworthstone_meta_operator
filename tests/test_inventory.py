@@ -58,8 +58,10 @@ def _make_rust_py_repo(repo: Path) -> None:
     _write(repo / ".venv" / "ignored.py", "ignored = True\n" * 100)
     # Lockfile present but never counted.
     _write(repo / "uv.lock", "[package]\nname = \"x\"\n")
-    # Unknown extension: counted under its own ext.
+    # Unknown extension: excluded from source counting.
     _write(repo / "data.foo", "one\ntwo\nthree\nfour\n")  # 4 lines
+    # Binary asset: excluded from source counting.
+    (repo / "image.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 200)
 
 
 def test_extension_map_covers_spec_exemplars() -> None:
@@ -82,11 +84,24 @@ def test_profile_counts_sources_and_skips(tmp_path: Path) -> None:
     repo = tmp_path / "demo"
     _make_rust_py_repo(repo)
     profile = profile_repo(repo, "demo")
-    assert profile.languages == {".foo": 4, ".py": 5, ".rs": 3}
-    assert profile.total_loc == 12
-    assert profile.file_count == 3  # .venv file and uv.lock excluded
+    assert profile.languages == {".py": 5, ".rs": 3}
+    assert profile.total_loc == 8
+    assert profile.file_count == 2  # .venv, uv.lock, .foo and .png excluded
     assert profile.primary_language == "Python"  # max lines: .py (5) beats .rs (3)
     assert profile.name == "demo"
+
+
+def test_binary_assets_are_not_counted_as_source(tmp_path: Path) -> None:
+    repo = tmp_path / "assets"
+    _write(repo / "main.py", "\n".join(f"x{i} = {i}" for i in range(10)) + "\n")
+    (repo / "hero.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 500)
+    (repo / "paper.pdf").write_bytes(b"%PDF-1.7\n" + b"a\n" * 400)
+    (repo / "app.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00" + b"b" * 300)
+    profile = profile_repo(repo, "assets")
+    assert profile.languages == {".py": 10}
+    assert profile.total_loc == 10
+    assert profile.file_count == 1
+    assert profile.primary_language == "Python"
 
 
 def test_primary_language_tie_breaks_alphabetically(tmp_path: Path) -> None:

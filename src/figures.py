@@ -5,6 +5,11 @@ under ``output/data/``) plus an output path and renders one static matplotlib
 figure: sorted inputs, a fixed colorblind-safe palette, and no timestamps in
 either content or PNG metadata — so identical inputs yield byte-identical
 files. Figures are written at 300 DPI with a tight bounding box.
+
+The staleness figure needs an age reference time. ``build_all_figures``
+defaults to the inventory artifact's recorded ``generated_at`` (falling back
+to the wall clock only when that field is absent/unparseable), and callers may
+override it explicitly with a timezone-aware ``now``/``--as-of`` value.
 """
 
 from __future__ import annotations
@@ -213,8 +218,11 @@ def build_staleness_figure(
     maximum age.
 
     Raises:
-        ValueError: If no entry yields a usable non-negative age.
+        ValueError: If no entry yields a usable non-negative age, or if
+            ``now`` is naive (missing a timezone).
     """
+    if now is not None and now.tzinfo is None:
+        raise ValueError("now must include a timezone")
     now = now if now is not None else datetime.now(timezone.utc)
     ages: list[int] = []
     for entry in inventory_repos:
@@ -260,18 +268,42 @@ def build_staleness_figure(
     return _save(fig, Path(out_path))
 
 
+def _inventory_anchor(inventory: dict[str, Any]) -> datetime | None:
+    """Timezone-aware anchor from ``inventory.generated_at``, else ``None``."""
+    raw = str(inventory.get("generated_at") or "").strip()
+    if not raw:
+        return None
+    try:
+        anchor = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        logger.warning("unparseable inventory generated_at: %r", raw)
+        return None
+    if anchor.tzinfo is None:
+        anchor = anchor.replace(tzinfo=timezone.utc)
+    return anchor
+
+
 def build_all_figures(
     registry: dict[str, Any],
     upstream: dict[str, Any],
     inventory: dict[str, Any],
     out_dir: Path,
+    *,
+    now: datetime | None = None,
 ) -> list[Path]:
     """Render all four manuscript figures into ``out_dir`` (mkdir'd); return paths.
 
     ``size_kb`` lives on registry entries, so each inventory row is enriched
     with its registry twin's value before the LOC/size scatter; inventory rows
     missing from the registry simply carry no size and are skipped there.
+
+    The staleness figure uses ``now`` when supplied; otherwise it uses the
+    inventory artifact's recorded ``generated_at`` so replaying the same saved
+    inputs yields byte-identical output.
     """
+    if now is not None and now.tzinfo is None:
+        raise ValueError("now must include a timezone")
+    anchor = now if now is not None else _inventory_anchor(inventory)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     registry_repos = list(registry.get("repos") or [])
@@ -293,7 +325,9 @@ def build_all_figures(
             registry_repos, out_dir / "fig_language_distribution.png"
         ),
         build_loc_size_figure(merged_inventory, out_dir / "fig_loc_size.png"),
-        build_staleness_figure(inventory_repos, out_dir / "fig_staleness.png"),
+        build_staleness_figure(
+            inventory_repos, out_dir / "fig_staleness.png", now=anchor
+        ),
     ]
     logger.info("wrote %d figures to %s", len(written), out_dir)
     return written
