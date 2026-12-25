@@ -525,6 +525,44 @@ def test_prev_tips_branch_or_sha_mismatch_defeats_cache(tmp_path) -> None:
         assert status.state == "on_upstream"
 
 
+def test_prev_tips_candidate_is_still_probed_for_remote_drift(tmp_path) -> None:
+    """Equality with the previous artifact's remote_sha is not proof the
+    remote is unchanged: advancing the upstream without a local fetch must
+    still be detected through the lightweight ``ls-remote`` probe."""
+    drift_seed, drifted = _corpus_pair(tmp_path, "drift_probe")
+    stable_seed, stable = _corpus_pair(tmp_path, "stable_probe")
+    requests = [
+        ("drifted", drifted, DEFAULT_BRANCH),
+        ("stable", stable, DEFAULT_BRANCH),
+    ]
+
+    first = verify_all(requests, smart_fetch=True)
+    tips = load_prev_tips(build_report(first))
+    assert set(tips) == {"drifted", "stable"}
+
+    # Advance the upstream, but do NOT fetch into the working clone.
+    (drift_seed / "new.txt").write_text("upstream moves\n", encoding="utf-8")
+    commit_all(drift_seed, "upstream moves")
+    git(["push", "origin", DEFAULT_BRANCH], drift_seed)
+
+    second = {s.name: s for s in verify_all(requests, smart_fetch=True, prev_tips=tips)}
+    assert second["drifted"].state == "behind"
+    assert second["drifted"].cache_hit is False
+    assert second["drifted"].fetched is True
+    assert second["drifted"].behind == 1
+    assert second["stable"].state == "on_upstream"
+    assert second["stable"].cache_hit is True
+    assert second["stable"].fetched is False
+
+    # A second consecutive run over an unchanged upstream remains a cache hit
+    # (the probe is cheap; no fetch happens).
+    tips2 = load_prev_tips(build_report(list(second.values())))
+    third = {s.name: s for s in verify_all(requests, smart_fetch=True, prev_tips=tips2)}
+    assert third["stable"].cache_hit is True
+    assert third["stable"].fetched is False
+    assert third["stable"].state == "on_upstream"
+
+
 def test_upstream_status_row_backward_compat() -> None:
     """Old artifact rows (pre-cache_hit) reconstruct via from_dict with the
     default False; new rows round-trip the flag through to_dict."""

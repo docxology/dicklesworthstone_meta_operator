@@ -279,11 +279,15 @@ def find_unborn(names: list[str], repos_dir: Path) -> list[str]:
     return sorted(unborn)
 
 
-def _remote_tip_moved(repo: Path, default_branch: str) -> bool:
+def _remote_tip_moved(repo: Path, default_branch: str) -> bool | None:
     """True when ``origin``'s current tip for ``default_branch`` differs from
     the locally cached ``origin/<default_branch>`` ref (cheap ``ls-remote``,
-    no object transfer). Unresolvable tips (empty upstream, offline) count as
-    NOT moved — the offline classification stands."""
+    no object transfer).
+
+    Returns ``None`` when the probe itself fails (offline/unreachable), so the
+    caller can keep the offline classification without claiming a cache hit.
+    Empty upstream tips are treated as unchanged.
+    """
     probe = _run_git(
         ["ls-remote", "origin", f"refs/heads/{default_branch}"], repo
     )
@@ -294,7 +298,7 @@ def _remote_tip_moved(repo: Path, default_branch: str) -> bool:
             repo,
             probe.stderr.strip(),
         )
-        return False
+        return None
     remote_tip = probe.stdout.split()[0] if probe.stdout.split() else ""
     if not remote_tip:
         return False
@@ -387,10 +391,12 @@ def verify_all(
     With ``prev_tips`` (from :func:`load_prev_tips` over the previous
     artifact), clean repos whose locally observed tip still equals the sha
     recorded by the previous fully verified run AND whose default branch is
-    unchanged become cache hits: the offline classification stands, no
-    probe, no fetch, ``cache_hit=True``. A repo whose tip moved since the
-    previous artifact (or whose default branch changed) is always
-    re-verified through the normal probe/fetch path.
+    unchanged are *cache candidates* — but equality with a previous artifact's
+    own ``remote_sha`` is never proof the remote is unchanged. Every candidate
+    still gets the cheap ``git ls-remote`` tip probe; only when that probe
+    confirms the remote tip still matches the cached ref is the repo recorded
+    as ``cache_hit=True`` without a fetch. Any moved remote tip is fetched and
+    re-verified just like an uncached repo.
     """
     results: dict[str, VerificationResult] = {}
     existing: list[tuple[str, Path, str]] = []
@@ -429,17 +435,11 @@ def verify_all(
             for name, repo, branch in existing
             if results[name].state in UPSTREAM_OK_STATES
         ]
-        hits: set[str] = set()
+        cache_candidates: set[str] = set()
         for name, _repo, branch in tip_targets:
             entry = (prev_tips or {}).get(name)
             if entry is not None and entry[0] == branch and entry[1] == results[name].remote_sha:
-                hits.add(name)
-                results[name] = replace(results[name], cache_hit=True)
-        tip_targets = [
-            (name, repo, branch)
-            for name, repo, branch in tip_targets
-            if name not in hits
-        ]
+                cache_candidates.add(name)
         with ThreadPoolExecutor(max_workers=max(1, fetch_workers)) as probe_pool:
             probes = [
                 (name, branch, probe_pool.submit(_remote_tip_moved, repo, branch))
@@ -451,8 +451,14 @@ def verify_all(
                 except (OSError, RuntimeError) as error:
                     results[name] = VerificationError(name=name, default_branch=branch, error=str(error))
                     continue
+                if moved is None:
+                    # Probe unavailable: keep the offline classification and
+                    # do not claim a cache hit without remote confirmation.
+                    continue
                 if moved:
                     stale_names.add(name)
+                elif name in cache_candidates:
+                    results[name] = replace(results[name], cache_hit=True)
         fetch_targets = [
             (name, repo, branch)
             for name, repo, branch in existing

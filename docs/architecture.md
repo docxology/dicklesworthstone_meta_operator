@@ -112,7 +112,10 @@ unresolvable after fetch) fails the gate. Batch verification defaults to
 **smart fetch** (`verify_all(..., smart_fetch=True)`): an offline pass over
 cached refs first, then a cheap `git ls-remote` tip probe for clean repos, and
 full fetch + re-verification only for repos that are not cleanly synced or
-whose remote tip moved — a synced corpus costs probes, not fetches.
+whose remote tip moved — a synced corpus costs probes, not fetches. Previous
+artifact tips (`prev_tips`) mark cache candidates for the `cache_hit` summary,
+but every candidate is still probed: equality with the previous artifact's own
+`remote_sha` is never proof the remote is unchanged.
 
 ## Dashboard
 

@@ -2,7 +2,8 @@
 """Pre-flight check for meta-operator prerequisites.
 
 Verifies the toolchain the pipeline needs (gh CLI + auth, git, python >= 3.11)
-and that ``repos/`` is writable. Run before any pipeline stage:
+and that the configured clone directory (``config.repos_dir``) is writable.
+Run before any pipeline stage:
 
     uv run python projects/ongoing/Code_Tools/dicklesworthstone_meta_operator/scripts/00_preflight.py
 
@@ -17,8 +18,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
+
+from src.config import load_config  # noqa: E402
 
 
 def main() -> int:
@@ -45,14 +50,23 @@ def main() -> int:
     if shutil.which("git") is None:
         problems.append("git not found")
 
-    repos_dir = REPO_ROOT / "repos"
-    repos_dir.mkdir(exist_ok=True)
-    probe = repos_dir / ".write_probe"
+    config = None
     try:
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
-    except OSError as exc:
-        problems.append(f"repos dir not writable: {exc}")
+        config = load_config(REPO_ROOT)
+    except (ValueError, OSError, yaml.YAMLError) as exc:
+        problems.append(f"invalid operator config: {exc}")
+
+    repos_label = "repos/"
+    if config is not None:
+        repos_label = f"{config.repos_dir.rstrip('/')}/"
+        repos_dir = REPO_ROOT / config.repos_dir
+        try:
+            repos_dir.mkdir(parents=True, exist_ok=True)
+            probe = repos_dir / ".write_probe"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+        except OSError as exc:
+            problems.append(f"repos dir not writable ({repos_dir}): {exc}")
 
     if problems:
         sys.stderr.write(
@@ -60,7 +74,7 @@ def main() -> int:
         )
         return 1
     suffix = "gh auth not checked (--offline)" if args.offline else "gh auth ok"
-    print(f"preflight OK: gh, git, python>=3.11, repos/ writable, {suffix}")
+    print(f"preflight OK: gh, git, python>=3.11, {repos_label} writable, {suffix}")
     return 0
 
 
