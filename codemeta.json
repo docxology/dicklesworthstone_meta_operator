@@ -1,0 +1,17 @@
+{
+  "@context": "https://doi.org/10.5063/schema/codemeta-2.0",
+  "@type": "SoftwareSourceCode",
+  "name": "compliance-dicklesworthstone_meta_operator",
+  "description": "The Dicklesworthstone Meta-Operator inventories a public GitHub repository corpus, verifies local clones against their upstream default branches, and generates a dashboard and catalog. The tracked outputs capture historical runs and support the research manuscript.",
+  "version": "0.2.0",
+  "license": "https://spdx.org/licenses/Apache-2.0",
+  "codeRepository": "https://github.com/docxology/compliance-dicklesworthstone_meta_operator",
+  "author": [
+    {
+      "@type": "Person",
+      "givenName": "Daniel Ari",
+      "familyName": "Friedman"
+    }
+  ],
+  "dateCreated": "2026-12-26"
+}
