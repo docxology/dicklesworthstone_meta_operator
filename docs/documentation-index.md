@@ -1,4 +1,4 @@
-# Documentation index — compliance-dicklesworthstone_meta_operator
+# Documentation index — dicklesworthstone_meta_operator
 
 | Document | Purpose |
 | --- | --- |
