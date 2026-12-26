@@ -46,3 +46,8 @@ render:
     slides: false
     docx: false
     epub: false
+
+files:
+  - "standard_overview.md"
+  - "02_methodology.md"
+  - "99_references.md"
