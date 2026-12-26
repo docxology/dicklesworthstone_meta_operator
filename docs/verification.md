@@ -1,4 +1,4 @@
-# Verification — compliance-dicklesworthstone_meta_operator
+# Verification — dicklesworthstone_meta_operator
 
 Run these checks from a clean checkout:
 

@@ -1,4 +1,4 @@
-# API index — compliance-dicklesworthstone_meta_operator
+# API index — dicklesworthstone_meta_operator
 
 Generated-by-hand starting point; refine with the repository's real public API.
 

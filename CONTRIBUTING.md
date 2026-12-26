@@ -1,4 +1,4 @@
-# Contributing to compliance-dicklesworthstone_meta_operator
+# Contributing to dicklesworthstone_meta_operator
 
 1. Read [AGENTS.md](AGENTS.md) and [docs/repository-standard.md](docs/repository-standard.md).
 2. Create a focused branch from `main`.
