@@ -3,6 +3,7 @@
 # status: todo | in_progress | blocked | done. dates: YYYY-MM-DD. progress: 0-100.
 # priority: low | medium | high | urgent. lifeArea: use the canonical Operator life-area vocabulary.
 project:
+  partition: personal
   name: dicklesworthstone_meta_operator
   title: Dicklesworthstone Meta-Operator — corpus orchestration and dashboard
   status: active
