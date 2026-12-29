@@ -1,6 +1,6 @@
 {
   "CONFIG_TITLE": "A Meta-Operator for a 200-Repository GitHub Corpus: Registry-Driven Cloning, Upstream-Sync Verification, and Interpretability at Fleet Scale",
-  "CONFIG_VERSION": "0.2.0",
+  "CONFIG_VERSION": "2026.12.29",
   "CONFIG_KEYWORDS": "git, repository fleet, orchestration, upstream synchronization, reproducibility, dashboard",
   "CONFIG_GITHUB_USER": "Dicklesworthstone",
   "CORPUS_REPO_TOTAL": "207",

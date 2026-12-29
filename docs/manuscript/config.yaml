@@ -5,7 +5,7 @@
 paper:
   title: "A Meta-Operator for a 200-Repository GitHub Corpus: Registry-Driven Cloning, Upstream-Sync Verification, and Interpretability at Fleet Scale"
   subtitle: "The dicklesworthstone_meta_operator system"
-  version: "0.2.0"
+  version: "2026.12.29"
   date: ""  # auto-generated when empty
 
 authors:
