@@ -216,7 +216,6 @@ def _run_lane(
                 "UV_PROJECT_ENVIRONMENT", "UV_PYTHON", "UV_PROJECT", "UV_WORKING_DIRECTORY", "VIRTUAL_ENV",
             }},
             capture_output=True,
-            text=True,
             timeout=timeout_s,
         )
         return LaneOutcome(

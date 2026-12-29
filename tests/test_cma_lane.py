@@ -338,6 +338,19 @@ def test_lane_does_not_inherit_the_parent_project_runtime(tmp_path: Path) -> Non
     assert observed["UV_CACHE_DIR"] == cache
 
 
+@pytest.mark.parametrize("code", [0, 4])
+def test_run_lane_preserves_invalid_utf8_tails_and_exit_code(tmp_path: Path, code: int) -> None:
+    program = (
+        "import sys; sys.stdout.buffer.write(b'\\xffout'); "
+        f"sys.stderr.buffer.write(b'\\xfeerr'); sys.exit({code})"
+    )
+    outcome = _run_lane([sys.executable, "-c", program], tmp_path, timeout_s=5, tail_bytes=4)
+    assert outcome.exit_code == code
+    assert not outcome.timed_out
+    assert outcome.stdout_tail == "\ufffdout"
+    assert outcome.stderr_tail == "\ufffderr"
+
+
 def test_run_lane_timeout_is_typed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cma = make_fake_cma(tmp_path)
     monkeypatch.setenv("CMA_TEST_SLEEP", "5")

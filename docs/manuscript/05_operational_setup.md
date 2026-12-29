@@ -15,7 +15,7 @@ The full refresh chain — sync, verify, inventory, figures, dashboard, gate —
 Operating a {{CORPUS_REPO_TOTAL}}-repository fleet on consumer hardware surfaced three failure modes that now have typed remediations:
 
 1. **Stale lock files.** A `git pull` killed mid-run leaves `ORIG_HEAD.lock`, after which every subsequent pull on that repository fails with `cannot lock ref`. The sync pass sweeps transient pull locks before executing and logs each removal.
-2. **Unborn clones.** An empty upstream produces a local repository with no commits; `git pull` fails permanently with "no such ref was fetched". The sync pass classifies these as unborn and excludes them, reporting them explicitly — they remain in-sync under $\mathcal{OK}$ in verification.
+2. **Unborn clones.** An empty upstream has no branch to pull. The sync stage reports and skips these clones while the origin remains empty. Once the expected branch appears, `src/upstream_check.py` checks for local files and verifies branch tracking before allowing the first fast-forward pull.
 3. **Storage-layer flapping.** The corpus lives on an external volume that intermittently denies I/O under sustained load. Every pipeline stage emits typed outcomes; the orchestration layer reports per-repository exit codes with captured stderr tails, so a flap-associated failure is visible in the run report rather than silent in a shell pipeline.
 
 Repository history records the stale-lock and unborn-clone fixes. The zero-mock suite exercises local Git states and typed failure reporting. The storage incident comes from the operator's run notes and does not establish a test of the external volume.

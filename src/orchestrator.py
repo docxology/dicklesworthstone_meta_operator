@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from src.git_probe import checkout_git_command
 from src.models import AUTO_COMMAND_KEYS, RunResult, to_dict
 from src.jsonio import write_json as _write_json
 
@@ -146,7 +147,8 @@ def _tail(stream: Any, tail_bytes: int) -> str:
 
 
 def _default_runner(
-    name: str, effective_cmd: str, repo_path: Path, *, timeout_s: int, tail_bytes: int
+    name: str, effective_cmd: str, repo_path: Path, *, timeout_s: int, tail_bytes: int,
+    argv: list[str] | None = None, env: dict[str, str] | None = None,
 ) -> RunResult:
     """Run ``effective_cmd`` in ``repo_path`` via subprocess; never raises.
 
@@ -157,10 +159,10 @@ def _default_runner(
     started = time.monotonic()
     try:
         proc = subprocess.run(
-            shlex.split(effective_cmd),
+            shlex.split(effective_cmd) if argv is None else argv,
             cwd=repo_path,
+            env=env,
             capture_output=True,
-            text=True,
             timeout=timeout_s,
         )
         seconds = time.monotonic() - started
@@ -202,6 +204,20 @@ def _default_runner(
             stdout_tail="",
             stderr_tail=str(exc),
         )
+
+
+def checkout_git_runner(*, timeout_s: int, tail_bytes: int) -> Callable[[str, str, Path], RunResult]:
+    """Run Stage 90 Git commands with the checkout binding used during planning."""
+    def run(name: str, command: str, repo_path: Path) -> RunResult:
+        args = shlex.split(command)
+        if args[:1] != ["git"]:
+            raise ValueError("expected a git command")
+        root, argv, env = checkout_git_command(repo_path, args[1:])
+        return _default_runner(
+            name, command, root, timeout_s=timeout_s, tail_bytes=tail_bytes, argv=argv, env=env,
+        )
+
+    return run
 
 
 def execute_runs(
@@ -352,8 +368,8 @@ def summarize(artifact: dict) -> dict:
 
 
 def _fence(text: str, cap: int = 1200) -> str:
-    """Render text in a fenced code block, capped at ``cap`` characters."""
-    clipped = text[:cap]
+    """Render the last ``cap`` characters of stderr in a fenced code block."""
+    clipped = text[-cap:] if cap > 0 else ""
     if not clipped.strip():
         clipped = "(no stderr output)"
     return f"```text\n{clipped}\n```"

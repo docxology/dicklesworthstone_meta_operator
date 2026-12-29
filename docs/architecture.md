@@ -104,18 +104,32 @@ cache summary API without adding fabricated classification fields to JSON.
 
 ## Upstream verification model
 
-`verify_one(repo, default_branch)` classifies in a fixed order: unborn →
-detached → dirty → fetch → branch comparison → ahead/behind via
-`git rev-list --left-right --count HEAD...origin/<default>`. The health gate
-passes only `on_upstream` and `unborn` states; `missing` (upstream default ref
-unresolvable after fetch) fails the gate. Batch verification defaults to
-**smart fetch** (`verify_all(..., smart_fetch=True)`): an offline pass over
-cached refs first, then a cheap `git ls-remote` tip probe for clean repos, and
-full fetch + re-verification only for repos that are not cleanly synced or
-whose remote tip moved — a synced corpus costs probes, not fetches. Previous
-artifact tips (`prev_tips`) mark cache candidates for the `cache_hit` summary,
-but every candidate is still probed: equality with the previous artifact's own
-`remote_sha` is never proof the remote is unchanged.
+Stage 30 uses `verify_all(..., smart_fetch=True)` by default. It first
+classifies cached refs offline. For an aligned checkout, a matching
+`git ls-remote` result confirms the tip and can validate a previous artifact
+cache entry. A moved tip triggers fetch and comparison. If the fetch cannot
+confirm the advertised change, the batch records a verification error. A successful probe
+without the configured branch gives `missing`, even with a stale tracking ref.
+An unavailable probe cannot confirm a cache hit. The health gate accepts
+only `on_upstream` and `unborn`.
+
+For a clean clone without a local commit, both online modes inspect all
+advertised branches. No branches means `unborn`. A populated origin with an
+unknown or absent default means `missing`. When the configured branch appears,
+`src/upstream_check.py` checks branch alignment and counts the outstanding
+commits without checking them out. The row can have `unborn=true` locally and
+`state=behind` for the gate. An unreachable origin cannot establish emptiness.
+`--no-fetch` uses only locally available refs and can miss a first push.
+An empty standalone repository without an `origin` can also be classified
+as `unborn` from local evidence alone. Stage 90 blocks a first pull there.
+
+Stage 90 calls `plan_sync` before the existing fast-forward pull. It skips
+confirmed empty origins and blocks an unsafe first pull, including local or
+ignored files and mismatched branch tracking. A blocked clone makes the
+stage fail while eligible peers still run. For both pulls and recursive
+submodule updates, `checkout_git_runner` uses the same explicit Git directory,
+worktree and checkout-local index as the probes in `src/git_probe.py`.
+Ordinary commands retain their inherited environment.
 
 ## Dashboard
 

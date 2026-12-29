@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -210,6 +211,16 @@ def test_execute_success(tmp_path: Path) -> None:
     assert r.seconds > 0.0
 
 
+def test_default_runner_preserves_inherited_git_environment(tmp_path: Path, monkeypatch) -> None:
+    make_repo(tmp_path, "ordinary")
+    index = str(tmp_path / "custom index")
+    monkeypatch.setenv("GIT_INDEX_FILE", index)
+    command = shlex.join([PY, "-c", "import os; print(os.environ['GIT_INDEX_FILE'])"])
+    (result,) = execute_runs([("ordinary", command)], tmp_path)
+    assert result.exit_code == 0
+    assert result.stdout_tail.strip() == index
+
+
 def test_execute_failing_command(tmp_path: Path) -> None:
     make_repo(tmp_path, "bad_repo")
     results = execute_runs(
@@ -218,6 +229,21 @@ def test_execute_failing_command(tmp_path: Path) -> None:
     r = results[0]
     assert r.exit_code == 3
     assert not r.timed_out and not r.skipped
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_execute_keeps_exit_code_with_invalid_utf8(tmp_path: Path, code: int) -> None:
+    make_repo(tmp_path, "binary")
+    program = (
+        "import sys; sys.stdout.buffer.write(b'prefix\\xffout'); "
+        f"sys.stderr.buffer.write(b'prefix\\xfeerr'); sys.exit({code})"
+    )
+    command = shlex.join([PY, "-c", program])
+    (result,) = execute_runs([("binary", command)], tmp_path, tail_bytes=4)
+    assert result.exit_code == code
+    assert not result.timed_out and not result.skipped
+    assert result.stdout_tail == "\ufffdout"
+    assert result.stderr_tail == "\ufffderr"
 
 
 def test_execute_timeout(tmp_path: Path) -> None:
@@ -457,6 +483,14 @@ def test_render_caps_stderr_tail() -> None:
     report = render_run_report(artifact, summarize(artifact))
     assert "x" * 1200 in report
     assert "x" * 1201 not in report
+
+
+def test_render_keeps_the_end_of_long_stderr() -> None:
+    stderr = "early message\n" + "noise\n" * 400 + "FINAL-ERROR\n"
+    artifact = make_artifact([repo_row("big", 1, 1.0, stderr_tail=stderr)])
+    report = render_run_report(artifact, summarize(artifact))
+    assert f"```text\n{stderr[-1200:]}\n```" in report
+    assert "early message" not in report
 
 
 def test_render_no_failures_section_says_none() -> None:

@@ -6,6 +6,16 @@ All notable changes to `dicklesworthstone_meta_operator` are documented here. Th
 
 ## [Unreleased]
 
+### Fixed
+
+- Detect a first upstream push after cloning an empty repository and
+  recheck branch tracking and local files before its first pull. Bind pulls
+  and submodule updates to the checked clone even under inherited Git settings.
+- Report a missing upstream default even when a stale tracking ref remains.
+  Fail verification if a moved tip cannot be confirmed by fetching it.
+- Preserve command and CMA exit codes on non-UTF-8 output. Failure reports
+  keep the end of the captured stderr tail.
+
 ## [2026.12.29] (planned)
 
 ### Changed
