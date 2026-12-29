@@ -14,16 +14,27 @@ ORIG_HEAD_LOCK_NAME: Final[str] = "ORIG_HEAD.lock"
 STALE_LOCK_AGE_SECONDS: Final[float] = 600.0
 
 
-def run_git(root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-    """Probe an explicit checkout; timeout is an unsuccessful exit-124 result."""
+def checkout_git_command(root: Path, args: list[str]) -> tuple[Path, list[str], dict[str, str]]:
+    """Bind probes and sync operations to the same checkout and its own index."""
     root = Path(root).resolve()
     marker = root / ".git"
     argv = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
             f"--git-dir={marker}", f"--work-tree={root}", *args]
+    # Keep the caller's transport limits, including for recursive submodules.
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith("GIT_") or key in {"GIT_ALLOW_PROTOCOL", "GIT_PROTOCOL_FROM_USER"}
+    }
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    return root, argv, env
+
+
+def run_git(root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Probe an explicit checkout; timeout is an unsuccessful exit-124 result."""
+    root, argv, env = checkout_git_command(root, args)
+    marker = root / ".git"
     if not marker.is_dir() and not marker.is_file():
         return subprocess.CompletedProcess(argv, 1, "", "target has no .git marker")
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
     try:
         return subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, check=False, timeout=DEFAULT_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:

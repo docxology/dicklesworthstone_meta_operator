@@ -2,10 +2,10 @@
 
 Implements the "confirm we are on all upstream mains" directive. For each repo
 path, determines one of the states in ``UPSTREAM_STATES`` by real ``git``
-subprocess inspection (no mocks, no network beyond ``git fetch`` itself):
+subprocess inspection (only Git contacts the remote):
 
-1. ``unborn``  — repository exists but HEAD points at a branch with no commits
-   (the shape of an empty upstream that was cloned).
+1. ``unborn``  — clean symbolic HEAD without a commit and no known upstream
+   branch. Online verification inspects the advertised heads of empty clones.
 2. ``detached`` — HEAD is not a symbolic ref (detached checkout).
 3. ``dirty``   — worktree has uncommitted/untracked changes (porcelain output
    non-empty). Branch/sha info is still reported; ``on_upstream_default`` is
@@ -15,11 +15,9 @@ subprocess inspection (no mocks, no network beyond ``git fetch`` itself):
    ``behind`` / ``diverged``; a branch other than the default is
    ``off_default``.
 
-Edge case (deliberate): when the checked-out branch equals the default but
-``origin/<default>`` cannot be resolved (including after a successful fetch),
-the state is ``missing`` — documented as "upstream default ref not found",
-because a deleted upstream default is indistinguishable from an unreachable
-one locally and both mean "we cannot confirm we are on upstream main".
+A successful probe that lacks the expected branch means ``missing``, even
+if a stale tracking ref survives locally. Only a confirmed matching tip
+can serve a cache hit.
 
 Unexpected git failures raise ``RuntimeError`` with context; only the
 enumerated conditions above map to states. A non-existent path maps to
@@ -38,7 +36,7 @@ from src.git_probe import run_git
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["_run_git", "verify_one", "verify_all", "build_report", "load_prev_tips"]
+__all__ = ["_run_git", "verify_one", "verify_all", "build_report", "load_prev_tips", "plan_sync"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,9 +81,12 @@ def _resolve_remote(repo: Path, default_branch: str) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def _is_dirty(repo: Path) -> bool:
-    """True when the worktree has any uncommitted or untracked changes."""
-    proc = _run_git(["status", "--porcelain"], repo)
+def _is_dirty(repo: Path, *, include_ignored: bool = False) -> bool:
+    """Include ignored files before a first pull into an unborn checkout."""
+    args = ["status", "--porcelain"]
+    if include_ignored:
+        args.extend(["--ignored", "--untracked-files=all"])
+    proc = _run_git(args, repo)
     if proc.returncode != 0:
         raise RuntimeError(
             f"git status --porcelain failed in {repo}: rc={proc.returncode} "
@@ -94,7 +95,9 @@ def _is_dirty(repo: Path) -> bool:
     return bool(proc.stdout.strip())
 
 
-def _verify_existing(repo: Path, default_branch: str, *, do_fetch: bool) -> UpstreamStatus:
+def _verify_existing(
+    repo: Path, default_branch: str, *, do_fetch: bool, observed_tip: str | None = None,
+) -> UpstreamStatus:
     """Verify one repo whose path exists (unborn/detached/dirty/fetch path)."""
     rev_ok, sym_ok, sha, branch = _resolve_head(repo)
     if not _run_git(["rev-parse", "--git-dir"], repo).stdout.strip():
@@ -115,23 +118,9 @@ def _verify_existing(repo: Path, default_branch: str, *, do_fetch: bool) -> Upst
             state="missing",
         )
 
-    # 1. unborn: no commit at HEAD, but HEAD is a symbolic ref (fresh clone of
-    # an empty upstream).
+    # A symbolic HEAD without a commit does not establish that origin is empty.
     if not rev_ok and sym_ok:
-        return UpstreamStatus(
-            name=repo.name,
-            default_branch=default_branch,
-            checked_out_branch=branch,
-            head_sha="",
-            remote_sha="",
-            on_upstream_default=False,
-            ahead=0,
-            behind=0,
-            dirty=_is_dirty(repo),
-            detached=False,
-            unborn=True,
-            state="unborn",
-        )
+        return _verify_unborn(repo, default_branch, branch, do_fetch=do_fetch)
 
     # 2. detached: HEAD is not a symbolic ref.
     if not sym_ok:
@@ -172,20 +161,20 @@ def _verify_existing(repo: Path, default_branch: str, *, do_fetch: bool) -> Upst
             state="dirty",
         )
 
-    # 4. fetch: refresh origin/<default>; a failed fetch is tolerated (the
-    # locally cached remote ref still says something) but recorded.
-    fetched = False
-    if do_fetch:
-        fetch = _run_git(["fetch", "origin", default_branch, "--quiet"], repo)
-        fetched = fetch.returncode == 0
-        if not fetched:
-            logger.warning(
-                "git fetch origin %s failed in %s: %s",
-                default_branch,
-                repo,
-                fetch.stderr.strip(),
-            )
+    # A failed fetch can leave a deleted branch's old tracking ref intact.
+    fetched = do_fetch and bool(default_branch) and _fetch_default(repo, default_branch)
     remote_sha = _resolve_remote(repo, default_branch)
+    # A successful smart probe already established drift. A stale tracking
+    # ref cannot disprove it if the fetch fails or updates a different ref.
+    if observed_tip is not None and (not fetched or remote_sha != observed_tip):
+        raise RuntimeError(f"could not verify changed origin/{default_branch} in {repo}")
+    if do_fetch and default_branch and not fetched:
+        heads = _remote_heads(repo, default_branch)
+        if heads is not None:
+            tip = heads.get(default_branch, "")
+            if tip and tip != remote_sha:
+                raise RuntimeError(f"could not fetch changed origin/{default_branch} in {repo}")
+            remote_sha = tip
 
     # 5./6./7. branch alignment and ahead/behind accounting.
     if branch != default_branch:
@@ -260,50 +249,136 @@ def _verify_existing(repo: Path, default_branch: str, *, do_fetch: bool) -> Upst
     )
 
 
-def find_unborn(names: list[str], repos_dir: Path) -> list[str]:
-    """Repos with no commits at HEAD (``git rev-parse --verify HEAD`` fails).
-
-    An empty-upstream clone cannot pull; the caller should exclude these from
-    pull passes and report them explicitly (no-silent-caps rule). Returns a
-    sorted list; a missing clone directory is NOT unborn (that is the
-    orchestrator's ``missing clone`` skip, different reason).
-    """
-    unborn: list[str] = []
-    for name in sorted(set(names)):
-        repo = repos_dir / name
-        if not repo.is_dir():
-            continue
-        proc = _run_git(["rev-parse", "--verify", "-q", "HEAD"], repo)
-        if proc.returncode != 0:
-            unborn.append(name)
-    return sorted(unborn)
-
-
-def _remote_tip_moved(repo: Path, default_branch: str) -> bool | None:
-    """True when ``origin``'s current tip for ``default_branch`` differs from
-    the locally cached ``origin/<default_branch>`` ref (cheap ``ls-remote``,
-    no object transfer).
-
-    Returns ``None`` when the probe itself fails (offline/unreachable), so the
-    caller can keep the offline classification without claiming a cache hit.
-    Empty upstream tips are treated as unchanged.
-    """
-    probe = _run_git(
-        ["ls-remote", "origin", f"refs/heads/{default_branch}"], repo
-    )
-    if probe.returncode != 0:
-        logger.warning(
-            "git ls-remote origin %s failed in %s: %s",
-            default_branch,
-            repo,
-            probe.stderr.strip(),
-        )
-        return None
-    remote_tip = probe.stdout.split()[0] if probe.stdout.split() else ""
-    if not remote_tip:
+def _no_local_head(repo: Path) -> bool:
+    if not repo.is_dir():
         return False
-    cached = _resolve_remote(repo, default_branch)
-    return bool(cached) and remote_tip != cached
+    proc = _run_git(["rev-parse", "--verify", "-q", "HEAD"], repo)
+    if proc.returncode not in (0, 1):
+        raise RuntimeError(f"cannot inspect HEAD in {repo}")
+    return proc.returncode == 1
+
+
+def find_unborn(names: list[str], repos_dir: Path) -> list[str]:
+    """Local checkouts without a commit. See :func:`plan_sync` for pull eligibility."""
+    return [name for name in sorted(set(names)) if _no_local_head(repos_dir / name)]
+
+
+def _remote_heads(repo: Path, branch: str = "") -> dict[str, str] | None:
+    """Return advertised tips, {} for no matching heads, or None on probe failure."""
+    args = ["ls-remote", "--heads", "origin"]
+    if branch:
+        args.append(f"refs/heads/{branch}")
+    probe = _run_git(args, repo)
+    if probe.returncode != 0:
+        logger.warning("git ls-remote origin failed in %s: %s", repo, probe.stderr.strip())
+        return None
+    heads: dict[str, str] = {}
+    for line in probe.stdout.splitlines():
+        sha, sep, ref = line.partition("\t")
+        if not sep or not sha or not ref.startswith("refs/heads/"):
+            raise RuntimeError(f"invalid ls-remote response in {repo}")
+        heads[ref.removeprefix("refs/heads/")] = sha
+    return heads
+
+
+def _fetch_default(repo: Path, branch: str) -> bool:
+    fetch = _run_git(["fetch", "--quiet", "origin", f"refs/heads/{branch}"], repo)
+    if fetch.returncode != 0:
+        logger.warning("git fetch origin %s failed in %s: %s", branch, repo, fetch.stderr.strip())
+        return False
+    return True
+
+
+def _has_origin(repo: Path) -> bool:
+    # A preference such as remote.origin.followRemoteHEAD can make
+    # `git remote` list origin in a fresh repository without a URL.
+    origin = _run_git(["remote", "get-url", "origin"], repo)
+    if origin.returncode == 2:  # Git reports that the named remote is absent.
+        return False
+    if origin.returncode != 0 or not origin.stdout.strip():
+        raise RuntimeError(f"could not resolve origin in {repo}")
+    return True
+
+
+def _verify_unborn(repo: Path, default_branch: str, branch: str, *, do_fetch: bool) -> UpstreamStatus:
+    """Classify an empty local branch without touching HEAD or the worktree."""
+    dirty = _is_dirty(repo)
+    row = UpstreamStatus(
+        name=repo.name, default_branch=default_branch, checked_out_branch=branch,
+        head_sha="", remote_sha="", on_upstream_default=False, ahead=0, behind=0,
+        dirty=dirty, detached=False, unborn=True, state="dirty" if dirty else "unborn",
+    )
+    if dirty:
+        return row
+    cached = _resolve_remote(repo, default_branch) if default_branch else ""
+    if do_fetch and _has_origin(repo):
+        # A registry built before the first push may have no default, or the
+        # upstream may have chosen a different one. Check for any branch.
+        heads = _remote_heads(repo)
+        if heads is None:
+            raise RuntimeError(f"could not verify empty origin in {repo}")
+        if not heads:
+            return row
+        if default_branch not in heads:
+            return replace(row, state="missing")
+        tip = heads[default_branch]
+        if branch != default_branch:
+            return replace(row, state="off_default", remote_sha=tip)
+        if tip != cached:
+            if not _fetch_default(repo, default_branch) or _resolve_remote(repo, default_branch) != tip:
+                raise RuntimeError(f"could not verify origin/{default_branch} in {repo}")
+            row = replace(row, fetched=True)
+            cached = tip
+    if not cached:
+        return row
+    if branch != default_branch:
+        return replace(row, state="off_default", remote_sha=cached)
+    # With no local commits, every reachable upstream commit is outstanding.
+    count = _run_git(["rev-list", "--count", cached], repo)
+    if count.returncode != 0:
+        raise RuntimeError(f"could not count commits on origin/{default_branch} in {repo}")
+    return replace(row, state="behind", remote_sha=cached, behind=int(count.stdout))
+
+
+def plan_sync(
+    defaults: dict[str, str], repos_dir: Path,
+) -> tuple[list[str], list[str], dict[str, str]]:
+    """Return pull targets, confirmed empty origins and blocked local HEADs."""
+    targets: list[str] = []
+    empty: list[str] = []
+    blocked: dict[str, str] = {}
+    for name, branch in sorted(defaults.items()):
+        repo = repos_dir / name
+        try:
+            if not _no_local_head(repo):
+                targets.append(name)
+                continue
+            if not _has_origin(repo):
+                raise RuntimeError("no origin configured")
+            heads = _remote_heads(repo)
+            if heads is None:
+                raise RuntimeError("could not inspect origin")
+            if _is_dirty(repo, include_ignored=True):
+                raise RuntimeError("local changes on unborn branch")
+            if not heads:
+                empty.append(name)
+                continue
+            if not branch or branch not in heads:
+                raise RuntimeError("default branch missing on origin, refresh the registry")
+            # A first pull must use the existing configured tracking branch.
+            checks = [
+                (["symbolic-ref", "-q", "HEAD"], f"refs/heads/{branch}"),
+                (["config", "--get-all", f"branch.{branch}.remote"], "origin"),
+                (["config", "--get-all", f"branch.{branch}.merge"], f"refs/heads/{branch}"),
+            ]
+            for args, expected in checks:
+                result = _run_git(args, repo)
+                if result.returncode != 0 or result.stdout.splitlines() != [expected]:
+                    raise RuntimeError("inspect the local branch and its upstream before pulling")
+            targets.append(name)
+        except (OSError, RuntimeError) as error:
+            blocked[name] = str(error)
+    return targets, empty, blocked
 
 
 def load_prev_tips(artifact: dict | None) -> dict[str, tuple[str, str]]:
@@ -333,6 +408,7 @@ def load_prev_tips(artifact: dict | None) -> dict[str, tuple[str, str]]:
             tips[name] = (branch, sha)
     return tips
 
+
 def verify_one(repo_path: Path, default_branch: str, *, do_fetch: bool = True) -> UpstreamStatus:
     """Verify one local clone against its upstream default branch.
 
@@ -358,9 +434,11 @@ def verify_one(repo_path: Path, default_branch: str, *, do_fetch: bool = True) -
     return _verify_existing(repo_path, default_branch, do_fetch=do_fetch)
 
 
-def _verify_batch(repo: Path, default_branch: str, *, do_fetch: bool) -> VerificationResult:
+def _verify_batch(
+    repo: Path, default_branch: str, *, do_fetch: bool, observed_tip: str | None = None,
+) -> VerificationResult:
     try:
-        return _verify_existing(repo, default_branch, do_fetch=do_fetch)
+        return _verify_existing(repo, default_branch, do_fetch=do_fetch, observed_tip=observed_tip)
     except (OSError, RuntimeError) as error:
         return VerificationError(name=repo.name, default_branch=default_branch, error=str(error))
 
@@ -387,6 +465,8 @@ def verify_all(
     probe — if the remote tip moved past the cached ref, they are fetched and
     re-verified too. A synced corpus thus costs only lightweight network
     probes instead of full fetches, while still detecting upstream movement.
+    A missing advertised default is non-OK even with a cached tracking ref.
+    Locally unborn clones check all advertised heads before counting as empty.
 
     With ``prev_tips`` (from :func:`load_prev_tips` over the previous
     artifact), clean repos whose locally observed tip still equals the sha
@@ -420,6 +500,7 @@ def verify_all(
             existing.append((name, repo_path, default_branch))
 
     fetch_targets = existing
+    moved_tips: dict[str, str] = {}
     if do_fetch and smart_fetch:
         for name, repo, branch in existing:
             results[name] = replace(
@@ -428,12 +509,12 @@ def verify_all(
         stale_names = {
             name
             for name, repo, branch in existing
-            if results[name].state not in UPSTREAM_OK_STATES and results[name].state != "error"
+            if results[name].state not in {"on_upstream", "error"}
         }
         tip_targets = [
             (name, repo, branch)
             for name, repo, branch in existing
-            if results[name].state in UPSTREAM_OK_STATES
+            if results[name].state == "on_upstream"
         ]
         cache_candidates: set[str] = set()
         for name, _repo, branch in tip_targets:
@@ -442,20 +523,26 @@ def verify_all(
                 cache_candidates.add(name)
         with ThreadPoolExecutor(max_workers=max(1, fetch_workers)) as probe_pool:
             probes = [
-                (name, branch, probe_pool.submit(_remote_tip_moved, repo, branch))
+                (name, branch, probe_pool.submit(_remote_heads, repo, branch))
                 for name, repo, branch in tip_targets
             ]
             for name, branch, future in probes:
                 try:
-                    moved = future.result()
+                    heads = future.result()
                 except (OSError, RuntimeError) as error:
                     results[name] = VerificationError(name=name, default_branch=branch, error=str(error))
                     continue
-                if moved is None:
+                if heads is None:
                     # Probe unavailable: keep the offline classification and
                     # do not claim a cache hit without remote confirmation.
                     continue
-                if moved:
+                tip = heads.get(branch)
+                if tip is None:
+                    results[name] = replace(
+                        results[name], state="missing", remote_sha="", on_upstream_default=False
+                    )
+                elif tip != results[name].remote_sha:
+                    moved_tips[name] = tip
                     stale_names.add(name)
                 elif name in cache_candidates:
                     results[name] = replace(results[name], cache_hit=True)
@@ -468,7 +555,9 @@ def verify_all(
     if do_fetch:
         with ThreadPoolExecutor(max_workers=max(1, fetch_workers)) as pool:
             futures = [
-                (name, pool.submit(_verify_batch, repo, branch, do_fetch=True))
+                (name, pool.submit(
+                    _verify_batch, repo, branch, do_fetch=True, observed_tip=moved_tips.get(name)
+                ))
                 for name, repo, branch in fetch_targets
             ]
             for name, future in futures:

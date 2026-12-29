@@ -25,6 +25,7 @@ from src.upstream_check import (
     build_report,
     find_unborn,
     load_prev_tips,
+    plan_sync,
     verify_all,
     verify_one,
 )
@@ -236,6 +237,20 @@ def test_off_default_branch(fleet) -> None:
     assert status.head_sha != ""
 
 
+def test_unborn_repo_with_origin_preference_but_no_url(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text('[remote "origin"]\n    followRemoteHEAD = never\n', encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    empty = tmp_path / "unborn_preference"
+    git(["init", "-b", DEFAULT_BRANCH, str(empty)], tmp_path)
+
+    status = verify_one(empty, DEFAULT_BRANCH)
+    assert status.state == "unborn"
+    assert not status.fetched
+    assert status.remote_sha == ""
+
+
 def test_unborn_empty_repo(tmp_path: Path) -> None:
     empty = tmp_path / "unborn"
     git(["init", "-b", DEFAULT_BRANCH, str(empty)], tmp_path)
@@ -433,6 +448,218 @@ def _corpus_pair(tmp_path: Path, tag: str) -> tuple[Path, Path]:
     work = tmp_path / f"{tag}_work"
     git(["clone", str(upstream), str(work)], tmp_path)
     return seed, work
+
+
+def _empty_clone(tmp_path: Path) -> Path:
+    upstream = tmp_path / "empty.git"
+    work = tmp_path / "work"
+    git(["init", "--bare", "-b", DEFAULT_BRANCH, str(upstream)], tmp_path)
+    git(["-c", "init.defaultBranch=main", "clone", str(upstream), str(work)], tmp_path)
+    return work
+
+
+def _populate_origin(tmp_path: Path) -> str:
+    seed = tmp_path / "seed"
+    git(["init", "-b", DEFAULT_BRANCH, str(seed)], tmp_path)
+    (seed / "first.txt").write_text("first\n", encoding="utf-8")
+    commit_all(seed, "first")
+    (seed / "next.txt").write_text("second\n", encoding="utf-8")
+    tip = commit_all(seed, "second")
+    git(["push", str(tmp_path / "empty.git"), DEFAULT_BRANCH], seed)
+    return tip
+
+
+@pytest.mark.parametrize("smart", [True, False])
+def test_empty_clone_detects_first_push_without_checking_out(tmp_path: Path, smart: bool) -> None:
+    work = _empty_clone(tmp_path)
+    requests = [("alias", work, DEFAULT_BRANCH)]
+    (empty,) = verify_all(requests, smart_fetch=smart)
+    assert empty.state == "unborn" and not empty.cache_hit
+    assert plan_sync({"work": DEFAULT_BRANCH}, tmp_path) == ([], ["work"], {})
+
+    tip = _populate_origin(tmp_path)
+    (offline,) = verify_all(requests, do_fetch=False, smart_fetch=smart)
+    assert offline.state == "unborn" and not offline.fetched
+    (status,) = verify_all(requests, smart_fetch=smart)
+    assert status.name == "alias" and status.state == "behind"
+    assert status.remote_sha == tip and status.behind == 2
+    assert status.unborn and not status.head_sha and not status.on_upstream_default
+    assert status.fetched and not status.cache_hit
+    assert build_report([status])["ok"] == 0
+    assert not (work / "first.txt").exists()
+    assert find_unborn(["work"], tmp_path) == ["work"]
+    assert verify_one(work, DEFAULT_BRANCH, do_fetch=False).state == "behind"
+    assert plan_sync({"work": DEFAULT_BRANCH}, tmp_path) == (["work"], [], {})
+    git(["pull", "--ff-only"], work)
+    assert git(["rev-parse", "HEAD"], work).strip() == tip
+    assert verify_one(work, DEFAULT_BRANCH, do_fetch=False).state == "on_upstream"
+
+
+def test_sync_stage_pulls_newly_populated_clone_and_reports_blocked_peer(tmp_path: Path) -> None:
+    """Run the actual stage in an isolated project with only file-path remotes."""
+    source = Path(__file__).resolve().parents[1]
+    script = tmp_path / "scripts" / "90_sync_corpus.py"
+    script.parent.mkdir()
+    shutil.copyfile(source / "scripts" / script.name, script)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "operator_config.yaml").write_text(
+        "repos_dir: local-clones\n", encoding="utf-8"
+    )
+    repos = tmp_path / "local-clones"
+    repos.mkdir()
+    work = _empty_clone(repos)
+    blocked = repos / "blocked"
+    origin = repos / "empty.git"
+    git(["-c", "init.defaultBranch=main", "clone", str(origin), str(blocked)], repos)
+    (blocked / "local.txt").write_text("preserve me", encoding="utf-8")
+    _populate_origin(repos)
+
+    # A plain git pull with the inherited selectors would fast-forward this
+    # unrelated clone. Its upstream also supplies a real local submodule.
+    decoy_seed, decoy = _corpus_pair(tmp_path, "decoy")
+    decoy_head = git(["rev-parse", "HEAD"], decoy).strip()
+    decoy_index = (decoy / ".git/index").read_bytes()
+    decoy_file = (decoy / "r.md").read_bytes()
+    (decoy_seed / "r.md").write_text("new contents\n", encoding="utf-8")
+    module_tip = commit_all(decoy_seed, "advance decoy origin")
+    git(["push", "origin", DEFAULT_BRANCH], decoy_seed)
+    seed = repos / "seed"
+    git(["-c", "protocol.file.allow=always", "submodule", "add",
+         str(tmp_path / "decoy.git"), "nested"], seed)
+    tip = commit_all(seed, "add a submodule")
+    git(["push", str(origin), DEFAULT_BRANCH], seed)
+    registry = tmp_path / "output" / "data" / "repo_registry.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text(json.dumps({"repos": [
+        {"name": repo.name, "html_url": "", "clone_url": str(origin), "default_branch": "main",
+         "language": "", "description": "", "size_kb": 0, "pushed_at": "",
+         "fork": False, "archived": False}
+        for repo in (work, blocked)
+    ]}), encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        PYTHONPATH=str(source), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0",
+        GIT_DIR=str(decoy / ".git"), GIT_WORK_TREE=str(decoy),
+        GIT_COMMON_DIR=str(decoy / ".git"), GIT_INDEX_FILE=str(decoy / ".git/index"),
+    )
+    result = subprocess.run(
+        [sys.executable, str(script), "--workers", "1", "--submodules"], cwd=tmp_path, env=env,
+        text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+    )
+    assert result.returncode == 1 and "cannot pull blocked" in result.stderr
+    assert git(["rev-parse", "HEAD"], decoy).strip() == decoy_head
+    assert (decoy / ".git/index").read_bytes() == decoy_index
+    assert (decoy / "r.md").read_bytes() == decoy_file
+    assert git(["rev-parse", "HEAD"], work).strip() == tip
+    assert (work / "first.txt").read_text(encoding="utf-8") == "first\n"
+    assert git(["rev-parse", "HEAD"], work / "nested").strip() == module_tip
+    assert (work / "nested/r.md").read_text(encoding="utf-8") == "new contents\n"
+    assert not (blocked / "first.txt").exists()
+    assert (blocked / "local.txt").read_text(encoding="utf-8") == "preserve me"
+
+
+@pytest.mark.parametrize("default", ["", "old-default"])
+def test_empty_clone_cannot_confirm_an_unknown_default(tmp_path: Path, default: str) -> None:
+    work = _empty_clone(tmp_path)
+    _populate_origin(tmp_path)
+    (status,) = verify_all([("work", work, default)], smart_fetch=True)
+    assert status.state == "missing" and not status.cache_hit
+    assert not status.fetched and not status.remote_sha
+    targets, empty, blocked = plan_sync({"work": default}, tmp_path)
+    assert targets == empty == []
+    assert "registry" in blocked["work"]
+
+
+@pytest.mark.parametrize("problem", ["dirty", "ignored", "branch", "remote", "merge", "unavailable"])
+def test_first_pull_blocks_unsafe_or_unverified_clones(tmp_path: Path, problem: str) -> None:
+    work = _empty_clone(tmp_path)
+    _populate_origin(tmp_path)
+    if problem == "dirty":
+        (work / "local.txt").write_text("preserve me", encoding="utf-8")
+    elif problem == "ignored":
+        (work / ".git/info/exclude").write_text("first.txt\n", encoding="utf-8")
+        (work / "first.txt").write_text("preserve me", encoding="utf-8")
+    elif problem == "branch":
+        git(["symbolic-ref", "HEAD", "refs/heads/other"], work)
+    elif problem == "remote":
+        git(["config", "branch.main.remote", "other"], work)
+    elif problem == "merge":
+        git(["config", "branch.main.merge", "refs/heads/other"], work)
+    else:
+        git(["remote", "set-url", "origin", str(tmp_path / "absent.git")], work)
+    targets, empty, blocked = plan_sync({"work": DEFAULT_BRANCH}, tmp_path)
+    assert targets == empty == [] and set(blocked) == {"work"}
+    if problem == "ignored":
+        assert (work / "first.txt").read_text(encoding="utf-8") == "preserve me"
+    else:
+        assert not (work / "first.txt").exists()
+    if problem in {"dirty", "branch", "unavailable"}:
+        (status,) = verify_all([("work", work, DEFAULT_BRANCH)], smart_fetch=True)
+        assert status.state == {
+            "dirty": "dirty", "branch": "off_default", "unavailable": "error"
+        }[problem]
+        assert build_report([status])["ok"] == 0
+
+
+@pytest.mark.parametrize("smart", [True, False])
+def test_renamed_branch_cannot_confirm_a_stale_tip(tmp_path: Path, smart: bool) -> None:
+    _, work = _corpus_pair(tmp_path, "rename")
+    requests = [("renamed", work, DEFAULT_BRANCH)]
+    tips = load_prev_tips(build_report(verify_all(requests, do_fetch=False)))
+    git(["branch", "-m", DEFAULT_BRANCH, "trunk"], tmp_path / "rename.git")
+    assert git(["ls-remote", "--heads", "origin", "refs/heads/main"], work) == ""
+    (status,) = verify_all(requests, smart_fetch=smart, prev_tips=tips)
+    assert status.state == "missing" and status.remote_sha == ""
+    assert not status.cache_hit and not status.fetched and not status.on_upstream_default
+    report = build_report([status])
+    assert report["ok"] == 0 and load_prev_tips(report) == {}
+    # The stale tracking ref is still there. Verification never prunes it.
+    assert git(["rev-parse", "origin/main"], work).strip() == tips["renamed"][1]
+
+
+def test_moved_tip_then_unavailable_origin_cannot_restore_stale_success(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    seed, work = _corpus_pair(tmp_path, "vanishing")
+    requests = [("work", work, DEFAULT_BRANCH)]
+    tips = load_prev_tips(build_report(verify_all(requests, do_fetch=False)))
+    (seed / "new.txt").write_text("new tip\n", encoding="utf-8")
+    commit_all(seed, "advance upstream")
+    git(["push", "origin", DEFAULT_BRANCH], seed)
+
+    # Serve the real advertisement, then take the local origin offline before fetch.
+    real_git = shutil.which("git")
+    assert real_git is not None
+    origin = tmp_path / "vanishing.git"
+    offline = tmp_path / "offline.git"
+    executable = tmp_path / "bin" / "git"
+    executable.parent.mkdir()
+    executable.write_text(
+        "#!/bin/sh\n"
+        f'{shlex.quote(real_git)} "$@" || exit $?\n'
+        'case " $* " in *" ls-remote "*) '
+        f'{shlex.join(["mv", str(origin), str(offline)])} ;; esac\n',
+        encoding="utf-8",
+    )
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(executable.parent) + os.pathsep + os.environ["PATH"])
+    (status,) = verify_all(requests, smart_fetch=True, prev_tips=tips)
+    assert offline.is_dir()
+    assert status.state == "error" and not status.cache_hit
+    report = build_report([status])
+    assert report["ok"] == 0 and "changed origin/main" in report["repos"][0]["error"]
+    assert git(["rev-parse", "origin/main"], work).strip() == tips["work"][1]
+
+
+def test_unavailable_probe_does_not_confirm_a_cache_hit(tmp_path: Path) -> None:
+    _, work = _corpus_pair(tmp_path, "unavailable")
+    requests = [("work", work, DEFAULT_BRANCH)]
+    tips = load_prev_tips(build_report(verify_all(requests, do_fetch=False)))
+    git(["remote", "set-url", "origin", str(tmp_path / "absent.git")], work)
+    (status,) = verify_all(requests, smart_fetch=True, prev_tips=tips)
+    assert status.state == "on_upstream" and status.remote_sha == tips["work"][1]
+    assert not status.cache_hit and not status.fetched
 
 
 def test_load_prev_tips_filters_and_tolerates_old_shapes() -> None:

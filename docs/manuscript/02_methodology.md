@@ -6,7 +6,7 @@ Numbered stages delegate to typed workflow modules. The stages exchange fixed-sh
 
 ![Repository registry, local verification and inventory, and the downstream reporting stages](../../output/figures/pipeline.png){#fig:pipeline width=88%}
 
-The four contract modules (`src/models.py`, `src/jsonio.py`, `src/config.py`, `src/project_paths.py`) are frozen: pure dataclasses with fixed state vocabularies, atomic JSON I/O, typed configuration, and path resolution. Workflow modules reuse the typed contracts and narrow helpers. Inventory and upstream verification share `src/git_probe.py` to bind Git queries to the intended checkout.
+The four contract modules (`src/models.py`, `src/jsonio.py`, `src/config.py`, `src/project_paths.py`) are frozen: pure dataclasses with fixed state vocabularies, atomic JSON I/O, typed configuration, and path resolution. Workflow modules reuse the typed contracts and narrow helpers. Inventory, upstream verification and synchronization share `src/git_probe.py` to bind Git operations to the intended checkout.
 
 ## Upstream-verification formalism {#sec:verification-formalism}
 
@@ -15,8 +15,8 @@ For a clone $r$ with upstream default branch $d(r)$, define the verification sta
 $$
 \operatorname{state}(r) \;=\;
 \begin{cases}
-\texttt{missing}   & \text{no clone, or path is not a repository} \\
-\texttt{unborn}    & \text{no commit at HEAD, HEAD is symbolic} \\
+\texttt{missing}   & \text{no clone or missing default outside an empty clone} \\
+\texttt{unborn}    & \text{clean symbolic HEAD and no local or upstream tip} \\
 \texttt{detached}  & \text{HEAD is not a symbolic ref} \\
 \texttt{dirty}     & \text{worktree has uncommitted or untracked changes} \\
 \texttt{off\_default} & \text{checked-out branch } \neq d(r) \\
@@ -27,19 +27,17 @@ $$
 \end{cases}
 $$ {#eq:state_machine}
 
-The derivation order matters: dirtiness shadows branch alignment (a dirty worktree on the default branch still computes alignment information in `on_upstream_default`, but its state is `dirty`), and detachment is checked before dirtiness because `symbolic-ref` fails wholesale on a detached HEAD. An empty upstream clones to a local repository with no commits — state `unborn`, which counts as in-sync: there is nothing upstream to be behind.
+The derivation order matters: dirtiness shadows branch alignment (a dirty worktree on the default branch still computes alignment information in `on_upstream_default`, but its state is `dirty`), and detachment is checked before dirtiness because `symbolic-ref` fails wholesale on a detached HEAD. A clone of an empty upstream counts as in sync while the upstream has no branches. Once a matching branch appears, `src/upstream_check.py` counts its reachable commits as outstanding until the first pull.
 
 The **primary metric** of [@eq:sync_ratio] is then the fraction of the corpus whose state lands in $\mathcal{OK}$.
 
 ## Smart fetch {#sec:smart-fetch}
 
-Full-fetch verification costs a network round trip and object transfer per repository. The **smart-fetch** procedure reduces steady-state cost to probes while provably retaining drift detection:
+The **smart-fetch** procedure in `src/upstream_check.py` limits object transfer for synchronized clones.
 
-1. **Offline pass.** Classify every clone from cached refs (no network). Repositories not in $\mathcal{OK}$ are marked for re-verification with fetch.
-2. **Tip probe.** For each clean repository, run `git ls-remote origin refs/heads/$d(r)$` — a single small network exchange. If the remote tip differs from the locally cached `origin/$d(r)$` ref, the repository has moved upstream and is marked for fetch.
-3. **Fetch pass.** Re-verify all marked repositories with a full `git fetch`, overwriting their offline classification.
-
-The offline pass alone cannot detect upstream movement on a clean clone (its cached ref equals HEAD regardless of the true tip); the tip probe closes exactly that hole. A synced corpus therefore costs one `ls-remote` per repository — no object transfer — while still reporting every drifted clone as `behind`.
+1. **Offline pass.** Classify each checkout using its cached refs. A cached match alone cannot prove that the remote tip is unchanged.
+2. **Tip probe.** For each aligned checkout, query the expected branch with `git ls-remote`. Only a matching tip can confirm a cache hit. A successful response without the branch gives `missing`. An unavailable probe leaves the cached classification unconfirmed.
+3. **Re-verification.** Recheck moved tips and unresolved checkouts. A locally unborn clone requires a check of all advertised branches to distinguish an empty origin from a missing default. Fetch a newly discovered matching tip to count outstanding commits without changing the checked-out files.
 
 ## Interpretability inventory {#sec:inventory-formalism}
 

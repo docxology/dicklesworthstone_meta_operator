@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Sync every clone with its upstream: ``git pull --ff-only`` per repo.
 
-The corpus is a mirror: fast-forward-only pulls can never create local
-merge commits. Repos that cannot pull (e.g. empty upstreams, where the
-tracking ref does not exist) are reported as typed run failures — they
-remain upstream-ok in verification (state ``unborn``):
+The corpus is a mirror. Skip confirmed empty origins and admit a first
+fast-forward pull once the configured upstream branch exists. Report
+blocked first pulls and exit nonzero so the operator can inspect them.
 
     uv run python projects/ongoing/Code_Tools/dicklesworthstone_meta_operator/scripts/90_sync_corpus.py
 
@@ -25,8 +24,8 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from src.config import load_config  # noqa: E402
 from src.git_probe import sweep_orig_head_locks  # noqa: E402
-from src.orchestrator import run_and_save, summarize  # noqa: E402
-from src.upstream_check import find_unborn  # noqa: E402
+from src.orchestrator import checkout_git_runner, run_and_save, summarize  # noqa: E402
+from src.upstream_check import plan_sync  # noqa: E402
 from src.registry import load_registry, registry_metas  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -66,13 +65,16 @@ def main() -> int:
             "left live pull lock in place (remove manually if no git is running): %s",
             lock,
         )
-    unborn = find_unborn(names, repos_dir)
-    names = [n for n in names if n not in set(unborn)]
+    names, unborn, blocked = plan_sync(
+        {name: metas[name].default_branch for name in names}, repos_dir
+    )
     if unborn:
         print(f"skipping {len(unborn)} unborn repos (empty upstream, nothing to pull): "
               + ", ".join(unborn))
 
-    failed = False
+    for name, reason in blocked.items():
+        print(f"cannot pull {name}: {reason}", file=sys.stderr)
+    failed = bool(blocked)
 
     def run_pass(names_: list[str], command: str, label: str) -> None:
         nonlocal failed
@@ -84,10 +86,13 @@ def main() -> int:
             names_,
             command,
             project_root=REPO_ROOT,
+            repos_dir=repos_dir,
             selector_desc=label,
             workers=args.workers or config.run_workers,
-            timeout_s=args.timeout_s or config.run_timeout_s,
-            tail_bytes=config.stream_tail_bytes,
+            runner=checkout_git_runner(
+                timeout_s=args.timeout_s or config.run_timeout_s,
+                tail_bytes=config.stream_tail_bytes,
+            ),
         )
         summary = summarize(artifact)
         print(
@@ -99,7 +104,6 @@ def main() -> int:
 
     run_pass(names, "git pull --ff-only", "pull")
     if args.submodules:
-        repos_dir = REPO_ROOT / config.repos_dir
         with_modules = [
             name for name in names if (repos_dir / name / ".gitmodules").is_file()
         ]
