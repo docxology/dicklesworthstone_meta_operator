@@ -6,8 +6,8 @@ authors:
   - family-names: Friedman
     given-names: Daniel Ari
     email: daniel@activeinference.institute
-version: "0.2.0"
-date-released: "2026-09-03"
+version: "2026.12.29"
+# Prior record for 0.2.0 dated 2026-09-03. Add date-released when the new version ships.
 license: MIT
 repository-code: "https://github.com/docxology/dicklesworthstone_meta_operator"
 keywords:
