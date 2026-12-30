@@ -54,17 +54,16 @@ missing, malformed, empty, failed, and insufficient evidence controls.
 
 ## Sidecar foothold
 
-The plaintext `.docxology/manifest.toml` uses the existing eight-field native
-schema and serializer. Blank owner and ORCID record unclassified identity;
-the manifest grants no identity authority or Hum Lab affiliation. The retained
-plain-mode v1 lock remains unchanged. No encryption, recipients, sealed files,
-or credentials are introduced. `public/links.toml` is the native free-form
-signpost surface.
+The [manifest](../.docxology/manifest.toml) contains the seven schema 1 fields.
+The repository ID, name, tags and license note describe this project. Owner
+and ORCID are blank. The [schema 2 lock](../.docxology/.sidecar-lock.toml)
+uses plain mode with no recipients, recipient metadata or sealed files.
+The [public links](../.docxology/public/links.toml) point to related resources.
 
-From a workspace containing the canonical `Private/daf-sidecar` checkout:
+From the repository root, use the installed Sidecar CLI to check the metadata.
 
 ```sh
-bun run ../../Private/daf-sidecar/src/cli.ts doctor "$PWD" --json
+docxology-sidecar doctor . --json
 ```
 
 The command returns the native `{status,data,error,meta}` envelope. Interpret

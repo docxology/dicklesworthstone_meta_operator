@@ -6,6 +6,11 @@ All notable changes to `dicklesworthstone_meta_operator` are documented here. Th
 
 ## [Unreleased]
 
+### Changed
+
+- Use the seven-field Sidecar manifest and a plain schema 2 lock.
+  The project identifiers, links and historical gate reports are unchanged.
+
 ### Fixed
 
 - Detect a first upstream push after cloning an empty repository and

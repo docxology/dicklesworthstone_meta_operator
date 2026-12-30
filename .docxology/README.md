@@ -1,8 +1,9 @@
 # Corpus operator Sidecar foothold
 
-`manifest.toml` is native plaintext metadata. Owner/ORCID are unclassified;
-empty affiliation fields establish no identity or project affiliation. The
-existing `.sidecar-lock.toml` is retained without changes.
+`manifest.toml` records project metadata in seven fields. Owner and ORCID
+are blank. The plain schema 2 lock has empty recipient and sealed-file
+tables. Run `docxology-sidecar doctor . --json` from the repository root
+to check the installation.
 
 Source acceptance is `bash scripts/gate.sh` with an external `TMPDIR` and an
 existing bound runtime. Its receipts remain in scratch, linked by the command
